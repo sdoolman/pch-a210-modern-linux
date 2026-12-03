@@ -23,12 +23,23 @@ It bootstraps **modern Linux 4.9.0 LTS entirely in DDR2 DRAM** using a custom lo
 
 ```text
 ~ # uname -a
-Linux (none) 4.9.0-g3f9893d24f-dirty #81 Fri Oct 9 23:46:46 IDT 2026 mips GNU/Linux
+Linux (none) 4.9.0-pch-a210 mips GNU/Linux
 
-~ # ip a
-2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast qlen 1000
-    link/ether 00:06:dc:81:4f:a3 brd ff:ff:ff:ff:ff:ff
-    inet 192.168.1.4/24 brd 192.168.1.255 scope global eth0
+~ # free -m
+              total        used        free      shared  buff/cache   available
+Mem:            185           6         171           5           7         170
+Swap:            64           0          64
+
+~ # df -h /share
+Filesystem                Size      Used Available Use% Mounted on
+/dev/sda3                26.5G      1.5G     25.0G   6% /share
+
+~ # ifconfig eth0
+eth0      Link encap:Ethernet  HWaddr 00:06:DC:81:4F:A3
+          inet addr:192.168.1.4  Bcast:192.168.1.255  Mask:255.255.255.0
+          UP BROADCAST RUNNING MULTICAST  MTU:1500  Metric:1
+          RX packets:28 errors:0 dropped:0 overruns:0 frame:0
+          TX packets:29 errors:0 dropped:0 overruns:0 carrier:0
 ```
 
 ---
@@ -196,16 +207,17 @@ Porting a modern kernel to the Sigma SMP8643 presented several deep silicon chal
 * **The Trap:** On the SMP8643, CPU physical addresses (`0x04000000`) are translated to GBUS crossbar physical address `0x80000000` via `CPU_remap[2]`. GBUS bus masters—including the Aurora NB8800 Ethernet MAC DMA—access DDR2 DRAM at **`0x80000000`**, not `0x04000000`.
 * **The Solution:** We enabled `CONFIG_TANGOX_REMAP=y`, initialized `tangox_remap[64]` from Yamon registers in `prom.c`, and mapped all DMA operations in `dma-coherence.h` to GBUS `0x80xxxxxx`. Network packets and DMA transfers now operate at full Gigabit speed.
 
-### 2. Solving the "Half-Brick" Warm Reset Lockup
-* **The Trap:** The SMP8643 hardware watchdog resets the MIPS CPU core, but **never resets the GBUS `CPU_remap[0..7]` (`0xA006F000`) crossbar registers**. When Linux 4.9 remapped the memory layout, a warm reboot caused Yamon bootloader to crash on invalid memory geometry, locking the board until a manual AC power cycle.
-* **The Solution:** In [`arch/mips/tangox/setup.c`](https://github.com/sdoolman/linux-tangox/blob/master/arch/mips/tangox/setup.c), `tangox_machine_restart()` snapshots boot-time Yamon registers into `tangox_boot_remap[8]` during `prom_init()` and restores all 8 crossbar registers before asserting the watchdog trip. The board now reboots autonomously back to stock Linux with 0 power cycles.
+### 2. Solving the "Half-Brick" Warm Reset Lockup & XPU `LR_CPU_BOOTSEL`
+* **The Trap:** The SMP8643 hardware watchdog resets the MIPS CPU core, but **never resets the GBUS `CPU_remap[0..7]` (`0xA006F000`) crossbar registers**—and stock Linux overwrites `remap[0]` with DRAM (`0x84000000`) instead of Yamon ROM (`0x1FC00000`). Furthermore, on-chip LRAM offset `0x00061950` (`LR_CPU_BOOTSEL`) is read by the XPU security processor on soft reset; zeroing it halts the CPU in BIST.
+* **The Solution:** In [`arch/mips/tangox/setup.c`](https://github.com/sdoolman/linux-tangox/blob/pch-a210-4.9/arch/mips/tangox/setup.c), `tangox_machine_restart()` explicitly restores `remap[0] = 0x1FC00000` (`REMAP0_BASE`), `remap[1] = 0x00000000`, and `tangox_boot_remap[2..7]` before triggering a 100 µs 32-bit GBUS watchdog trip (`0x1FD04` / `0x1FD00`), while keeping all LRAM diagnostics strictly outside `0x00061940–0x00061FFF`.
 
-### 3. Vitesse VSC8601 PHY Tuning
-* **The Trap:** Linux 4.9 wrote `0x004A` to Extended Page 1 Reg 16, which asserted ActiPHY low-power sleep mode and killed physical Ethernet link pulses.
-* **The Solution:** All Extended Page 1 writes were purged. We configure Standard Page 0 Reg 23 bit 8 (`MII_RESV1`, `0x0100`) for 2.0 ns RGMII clock skew compensation matching vendor silicon, and preserve the upper nibble `0xf0` in NB8800 `PAD_MODE`.
+### 3. Fixing the Upstream `generic-chip` Level-IRQ Storm (`irq-tango` + `nb8800`)
+* **The Trap:** In Linux 4.9's `kernel/irq/generic-chip.c`, `irq_gc_mask_disable_reg_and_ack()` mistakenly wrote the bitmask to `ct->regs.mask` (`0x00`, read-only `IRQ_STATUS`) instead of `ct->regs.disable` (`0x24`, `IRQ_EN_CLR_HI`). On physical SMP8643 silicon, level-triggered Ethernet IRQ 38 was never masked in hardware during NAPI polling (`disable_irq_nosync`), locking the CPU in a multi-million-IRQ/sec interrupt storm upon the first ARP exchange.
+* **The Solution:** Fixed `irq_gc_mask_disable_reg_and_ack()` to write `ct->regs.disable` with memory barriers, wired `ct[0].chip.irq_mask_ack = irq_gc_mask_disable_reg` in `drivers/irqchip/irq-tango.c`, paired balanced `disable_irq_nosync()` / `enable_irq()` across NAPI scheduling in `nb8800.c`, and restored `dma_cache_inv()` in `nb8800_receive()` (since `cpu_needs_post_dma_flush()` is `0` on MIPS `CPU_74K`).
 
-### 4. On-Chip LRAM Flight Recorder (`0x00062000`)
-* The 8 KB on-chip LRAM survives CPU warm resets. Userspace `/init` writes link status, carrier, and the tail of `dmesg` to physical `0x00062000` so diagnostics can be inspected post-reboot via `/dev/mem` in the stock kernel.
+### 4. Vitesse VSC8601 RGMII Skew & On-Chip LRAM Crash Recorder (`0x00061840`)
+* **PHY Tuning:** Configures VSC8601 RGMII clock-to-data skew (`28E = 0xA036`, Standard Reg `23 = 0x1100`) and preserves the upper clock-inversion nibble `0xf0` in NB8800 `PAD_MODE`.
+* **LRAM `kmsg_dumper`:** SMP8643 on-chip LRAM spans 8 KB (`0x00060000–0x00061FFF`) and survives warm resets. `tangox_kmsg_dumper` records Oops/Panic logs into unused LRAM `0x00061840–0x000618FF` alongside `/init` milestones at `0x00061900–0x0006193C`.
 
 ---
 

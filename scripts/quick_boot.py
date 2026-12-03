@@ -18,7 +18,7 @@ def log(msg):
 def error(msg):
     print(f"[!] ERROR: {msg}", file=sys.stderr, flush=True)
 
-def run_cmd(ip, cmd, port=23, timeout=5.0):
+def run_cmd(ip, cmd, port=2323, timeout=5.0):
     s = socket.socket()
     s.settimeout(2.0)
     try:
@@ -60,7 +60,7 @@ def run_cmd(ip, cmd, port=23, timeout=5.0):
             out += chunk
             if b"#" in out: break
         except socket.timeout:
-            break
+            continue
 
     try: s.sendall(b"exit\n")
     except Exception: pass
@@ -129,12 +129,12 @@ def main():
         print(res.strip())
         print("--------------------------------\n")
 
-    log("Watchdog keepalive armed (/tmp/keepalive). Launching interactive shell...")
-    # Interactive telnet connection
-    try:
-        subprocess.run(["python", "scripts/board_shell.py"])
-    except Exception:
-        log(f"Connect anytime via: telnet {ip} 2323")
+    log("Watchdog keepalive armed. Modern Linux 4.9 is live and running!")
+    res, _ = run_cmd(ip, "uname -a; ifconfig eth0; free -m; cat /proc/meminfo | head -n 5", port=2323)
+    if res:
+        print("\n--- Diagnostic Shell Output ---")
+        print(res.strip())
+        print("--------------------------------\n")
 
 if __name__ == "__main__":
     main()

@@ -40,25 +40,20 @@ ETH_ERR=$(ifconfig eth0 192.168.1.4 netmask 255.255.255.0 up 2>&1)
 RET_ETH0=$?
 devmem 0x00061908 32 $RET_ETH0 2>/dev/null || true
 
-ifconfig eth0 promisc 2>/dev/null || true
 route add default gw 192.168.1.1 2>/dev/null
 devmem 0x0006190c 32 $? 2>/dev/null || true
-
-# Static ARP entries for instant direct routing to Host and Gateway
-arp -i eth0 -s 192.168.1.5 d8:f8:83:7b:10:6f 2>/dev/null || true
-arp -i eth0 -s 192.168.1.1 00:f8:cc:c2:2a:ef 2>/dev/null || true
 
 DMESG_ETH=$(dmesg | grep -E -i "eth0|nb8800|phy" | tail -n 2 | tr '\n' ' ')
 NET_DEVS=$(cat /proc/net/dev 2>/dev/null | grep ':' | awk '{print $1}' | tr '\n' ' ')
 
 echo "ETH_RET=$RET_ETH0 ERR=$ETH_ERR | DEVS=$NET_DEVS | KLOG=$DMESG_ETH" > /tmp/boot_diag.txt
 
-# Write diagnostics to LRAM starting at 0x61940 (399680)
-addr=399680
+# Write diagnostics to unused LRAM window 0x61880..0x618FC (never touch 0x61950 LR_CPU_BOOTSEL!)
+addr=399488
 for w in $(od -t x4 -An /tmp/boot_diag.txt); do
     devmem $addr 32 0x$w 2>/dev/null || true
     addr=$((addr + 4))
-    [ $addr -ge 399868 ] && break
+    [ $addr -ge 399612 ] && break
 done
 
 # 3. Create profile
@@ -163,7 +158,7 @@ devmem 0x00061938 32 0xEEEEEEEE 2>/dev/null || true
 # If kernel hangs/panics, 60s hardware timer triggers clean Yamon warm-reboot.
 loop_count=0
 while true; do
-    if [ $loop_count -lt 60 ]; then
+    if [ $loop_count -lt 60 ] || [ -f /tmp/keepalive ]; then
         devmem 0x1FD04 32 0x80000001 2>/dev/null || true
         devmem 0x1FD00 32 0 2>/dev/null || true
         devmem 0x1FD04 32 0x00000001 2>/dev/null || true
