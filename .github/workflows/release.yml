@@ -1,0 +1,127 @@
+name: Build & Publish Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  MUSL_TOOLCHAIN_RELEASE: "20261001"
+  MUSL_TOOLCHAIN_DIR: "/opt/mipsel-unknown-linux-muslsf"
+  TARGET_CFLAGS: "-Os -march=mips32r2 -mtune=74kc -msoft-float -mno-odd-spreg -Wa,-mno-fix-loongson3-llsc -static -no-pie"
+  TARGET_LDFLAGS: "-static -no-pie"
+
+jobs:
+  release:
+    name: Build Verified Artifacts & Publish GitHub Release
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Build Tools & Multiarch Emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bzip2 xz-utils make gcc g++ flex bison libtool texinfo pkg-config \
+            binutils file qemu-user-static
+
+      - name: Cache musl MIPSEL Cross-Toolchain
+        id: cache-musl
+        uses: actions/cache@v4
+        with:
+          path: /opt/mipsel-unknown-linux-muslsf
+          key: musl-cross-mipsel-sf-${{ env.MUSL_TOOLCHAIN_RELEASE }}
+
+      - name: Install musl MIPSEL Cross-Compiler
+        if: steps.cache-musl.outputs.cache-hit != 'true'
+        run: |
+          curl --retry 3 --connect-timeout 15 -sSL \
+            "https://github.com/cross-tools/musl-cross/releases/download/${MUSL_TOOLCHAIN_RELEASE}/mipsel-unknown-linux-muslsf.tar.xz" \
+            -o /tmp/toolchain.tar.xz
+          sudo tar -xJf /tmp/toolchain.tar.xz -C /opt
+          rm -f /tmp/toolchain.tar.xz
+
+      - name: Lint Scripts & Initramfs
+        run: |
+          python3 -m py_compile scripts/*.py
+          sh -n initramfs/init
+
+      - name: Build Dropbear SSH (musl static, MIPS32r2 soft-float)
+        run: |
+          mkdir -p /tmp/build && cd /tmp/build
+          curl --retry 3 -sSL https://matt.ucc.asn.au/dropbear/releases/dropbear-2024.85.tar.bz2 | tar -xj
+          cd dropbear-2024.85
+          ./configure --host=mipsel-unknown-linux-muslsf --disable-zlib --enable-static \
+            CC="${MUSL_TOOLCHAIN_DIR}/bin/mipsel-unknown-linux-muslsf-gcc" \
+            CFLAGS="${TARGET_CFLAGS}" LDFLAGS="${TARGET_LDFLAGS}"
+          make -j$(nproc) PROGRAMS="dropbear dropbearkey"
+          "${MUSL_TOOLCHAIN_DIR}/bin/mipsel-unknown-linux-muslsf-strip" -s dropbear dropbearkey
+          mkdir -p "$GITHUB_WORKSPACE/release"
+          cp -f dropbear "$GITHUB_WORKSPACE/release/dropbear-mipsel"
+          cp -f dropbearkey "$GITHUB_WORKSPACE/release/dropbearkey-mipsel"
+
+      - name: Build BusyBox (musl static, Linux 4.9 time64-safe)
+        run: |
+          mkdir -p /tmp/build && cd /tmp/build
+          curl --retry 3 -sSL https://busybox.net/downloads/busybox-1.36.1.tar.bz2 | tar -xj
+          cd busybox-1.36.1
+          make defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/CONFIG_MONOTONIC_SYSCALL=y/# CONFIG_MONOTONIC_SYSCALL is not set/' .config
+          make -j$(nproc) \
+            CROSS_COMPILE="${MUSL_TOOLCHAIN_DIR}/bin/mipsel-unknown-linux-muslsf-" \
+            EXTRA_CFLAGS="${TARGET_CFLAGS}" \
+            EXTRA_LDFLAGS="${TARGET_LDFLAGS}"
+          "${MUSL_TOOLCHAIN_DIR}/bin/mipsel-unknown-linux-muslsf-strip" -s busybox
+          cp -f busybox "$GITHUB_WORKSPACE/release/busybox-mipsel"
+
+      - name: Verify MIPS32r2 Soft-Float Binaries & Assemble Release Assets
+        run: |
+          for bin in "$GITHUB_WORKSPACE/release/busybox-mipsel" \
+                     "$GITHUB_WORKSPACE/release/dropbear-mipsel" \
+                     "$GITHUB_WORKSPACE/release/dropbearkey-mipsel"; do
+            file "$bin" | grep -q "ELF 32-bit LSB executable, MIPS, MIPS32 rel2"
+            readelf -A "$bin" | grep -i "Soft float"
+          done
+          qemu-mipsel-static "$GITHUB_WORKSPACE/release/busybox-mipsel" date
+
+          ROOTFS=/tmp/utility_rootfs
+          mkdir -p $ROOTFS/{bin,sbin,usr/bin,usr/sbin,etc/dropbear,root,dev/pts,proc,sys,share,mnt/sata,mnt/station,tmp,var/run,var/log}
+          cp -f "$GITHUB_WORKSPACE/release/dropbear-mipsel" "$ROOTFS/sbin/dropbear"
+          cp -f "$GITHUB_WORKSPACE/release/dropbearkey-mipsel" "$ROOTFS/bin/dropbearkey"
+          cp -f "$GITHUB_WORKSPACE/release/busybox-mipsel" "$ROOTFS/bin/busybox"
+          cd "$ROOTFS/bin"
+          for cmd in $(qemu-mipsel-static "$ROOTFS/bin/busybox" --list); do
+            ln -sf busybox "$cmd" 2>/dev/null || true
+          done
+          cd "$ROOTFS" && ln -sf /bin/busybox bin/sh
+          echo "root::0:0:root:/root:/bin/sh" > "$ROOTFS/etc/passwd"
+          echo "root:::0:99999:7:::" > "$ROOTFS/etc/shadow"
+          echo "root:x:0:" > "$ROOTFS/etc/group"
+          cp -f "$GITHUB_WORKSPACE/initramfs/init" "$ROOTFS/init"
+          chmod +x "$ROOTFS/init"
+          find . -print0 | cpio --null -ov --format=newc | gzip -9 > "$GITHUB_WORKSPACE/release/initramfs.cpio.gz"
+
+          cd "$GITHUB_WORKSPACE"
+          tar -czvf release/pch-a210-modern-linux.tar.gz kjump/ initramfs/ scripts/ qemu/ README.md
+          cd release
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/pch-a210-modern-linux.tar.gz
+            release/initramfs.cpio.gz
+            release/busybox-mipsel
+            release/dropbear-mipsel
+            release/dropbearkey-mipsel
+            release/SHA256SUMS.txt

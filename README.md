@@ -5,6 +5,8 @@
 
 [![Kernel CI](https://github.com/sdoolman/linux-tangox/actions/workflows/kernel-ci.yml/badge.svg)](https://github.com/sdoolman/linux-tangox/actions/workflows/kernel-ci.yml)
 [![Toolkit CI](https://github.com/sdoolman/pch-a210-modern-linux/actions/workflows/build.yml/badge.svg)](https://github.com/sdoolman/pch-a210-modern-linux/actions/workflows/build.yml)
+[![Musl Station CI](https://github.com/sdoolman/pch-a210-modern-linux/actions/workflows/build-musl-station.yml/badge.svg)](https://github.com/sdoolman/pch-a210-modern-linux/actions/workflows/build-musl-station.yml)
+[![Release](https://img.shields.io/github/v/release/sdoolman/pch-a210-modern-linux?label=Release&color=brightgreen)](https://github.com/sdoolman/pch-a210-modern-linux/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
@@ -226,8 +228,9 @@ Porting a modern kernel to the Sigma SMP8643 presented several deep silicon chal
 ```text
 pch-a210-modern-linux/
 ├── .github/workflows/
-│   ├── build.yml               # Automated CI linting and artifact packaging
-│   └── build-musl-station.yml  # Musl cross-compilation pipeline for Dropbear & BusyBox
+│   ├── build.yml               # Automated CI linting and toolkit packaging
+│   ├── build-musl-station.yml  # Musl MIPS32r2 cross-compilation & qemu-user-static verification
+│   └── release.yml             # Automated tagged GitHub Release publisher (with SHA256SUMS)
 ├── analysis/05_qemu/
 │   └── device_inventory.md     # Detailed hardware register inventory & memory mapping
 ├── docs/
@@ -250,7 +253,6 @@ pch-a210-modern-linux/
 │   ├── trigger_jump.py         # Direct in-RAM jump trigger & acquisition
 │   ├── board_shell.py          # Fast interactive Telnet shell (port 2323)
 │   └── read_flight_recorder.py # Post-mortem on-chip LRAM telemetry reader
-├── HANDOVER.md                 # Complete hardware ground truth, kernel architecture & porting handover
 └── README.md                   # This documentation
 ```
 
@@ -324,13 +326,31 @@ make KDIR=/path/to/vendor-2.6.22-kernel ARCH=mips CROSS_COMPILE=mipsel-linux-gnu
 
 ---
 
-## 🤝 Contributing: Join the Revival!
+## 🤝 Contributing: Step-by-Step Guide
 
-Have a Popcorn Hour or Sigma SMP864x device sitting around? Contributions and tests are warmly welcomed!
+Contributions are warmly welcomed—and **you don't need physical Popcorn Hour hardware** to start! Our silicon-accurate QEMU (`-M tangox`) model lets you prototype and verify kernel, initramfs, and userspace changes in seconds.
+
+### How to Contribute
+1. **Fork & Clone:**
+   - Toolkit, initramfs, scripts & QEMU model: [`sdoolman/pch-a210-modern-linux`](https://github.com/sdoolman/pch-a210-modern-linux)
+   - Linux 4.9 LTS kernel (`pch-a210-4.9` branch): [`sdoolman/linux-tangox`](https://github.com/sdoolman/linux-tangox)
+2. **Prototype & Verify in QEMU (`-M tangox`):**
+   - Build `qemu-system-mipsel` with `qemu/tangox.c` (see the QEMU section above) and boot your `vmlinux` / `initramfs` / virtual USB image (`-drive` + `-device usb-storage`).
+   - Confirm zero kernel `WARN_ON` traces, clean `eth0` link-up, and clean `reboot -f` warm watchdog reset (no `[TANGOX SILICON GUARD]` errors).
+3. **Run Local Hygiene Checks:**
+   ```bash
+   python3 -m py_compile scripts/*.py
+   sh -n initramfs/init
+   ```
+   - For MIPS userspace binaries, always compile with `-march=mips32r2 -mtune=74kc -msoft-float -mno-odd-spreg -Wa,-mno-fix-loongson3-llsc -static -no-pie` and verify under `qemu-mipsel-static`.
+4. **Open a Pull Request:**
+   - Push your branch and open a PR—GitHub Actions will automatically run **Toolkit CI**, **Musl Station CI** (with `qemu-mipsel-static` + `readelf -A` checks), and **Kernel CI** (with Gate 3 checks).
+5. **Physical Silicon Sign-Off (Optional):**
+   - If you have physical SMP864x hardware, run the **4-Gate Safety Framework** (`gate0` → `gate3`) before in-RAM `kjump.ko` testing. Never write to `/dev/mtd*` or `/dev/sigmblock*`.
 
 ### Areas Where You Can Help:
 * 🧪 **Device Fleet Testing:** Test `kjump` and the bringup sequence on other SMP864x/SMP865x models (Popcorn Hour A-200, C-200, C-300, or Western Digital TV Live).
-* 🐧 **Root Filesystem / Alpine Linux:** Help package a lightweight Alpine Linux or Debian root filesystem on USB storage.
+* 🐧 **Root Filesystem / Alpine Linux:** Help package a lightweight Alpine Linux or Debian root filesystem on USB storage (`pch_station.img`).
 * 🎬 **Hardware Media Engine (SMPlayer / DSP):** Reverse engineer the Tango3 DSP video firmware loader (`xfload`) under Linux 4.9 for native 1080p hardware video playback!
 * 🐛 **Bug Reports & Feedback:** Open an issue or submit a pull request!
 

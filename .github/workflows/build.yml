@@ -43,7 +43,7 @@ jobs:
       - name: Package Bringup Toolkit
         run: |
           mkdir -p dist
-          tar -czvf dist/pch-a210-modern-linux.tar.gz kjump/ initramfs/ scripts/ qemu/ HANDOVER.md README.md
+          tar -czvf dist/pch-a210-modern-linux.tar.gz kjump/ initramfs/ scripts/ qemu/ README.md
           ls -lh dist/
 
       - name: Upload Toolkit Artifact
