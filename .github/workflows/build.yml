@@ -26,15 +26,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y binutils-mipsel-linux-gnu gcc-mipsel-linux-gnu
 
-      - name: Syntax Check All Python Tooling
+      - name: Syntax Check Python Tooling & Initramfs Shell
         run: |
           python -m py_compile scripts/*.py
-          echo "All Python automation scripts compiled cleanly."
+          sh -n initramfs/init
+          echo "All Python automation scripts and initramfs/init passed syntax checks."
+
+      - name: Verify QEMU Machine Model & Trampoline Presence
+        run: |
+          test -f qemu/tangox.c
+          grep -q 'DEFINE_MACHINE("tangox"' qemu/tangox.c
+          grep -q 'CP0C7_WII' qemu/tangox.c
+          grep -q '0xA4000400' kjump/trampoline.S
+          echo "QEMU tangox.c and kjump/trampoline.S verified."
 
       - name: Package Bringup Toolkit
         run: |
           mkdir -p dist
-          tar -czvf dist/pch-a210-modern-linux.tar.gz kjump/ initramfs/ scripts/ README.md
+          tar -czvf dist/pch-a210-modern-linux.tar.gz kjump/ initramfs/ scripts/ qemu/ HANDOVER.md README.md
           ls -lh dist/
 
       - name: Upload Toolkit Artifact

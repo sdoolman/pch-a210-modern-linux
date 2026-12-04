@@ -258,15 +258,22 @@ pch-a210-modern-linux/
 
 ## 🖥️ Virtual Emulation via QEMU (`tangox`)
 
-You can test and verify kernel images without physical hardware using our Sigma SMP8643 TangoX machine model for QEMU:
+You can test and verify kernel images, initramfs changes, USB storage, and warm watchdog reboots without physical hardware using our silicon-accurate **Sigma Designs SMP8643 ES3 (`-M tangox`)** machine model for QEMU 8.2.0:
+
+* **Exact Silicon Parity:** Models `SMP8643 ES3` (`0x8643` / `0x0003`), MIPS 74Kf rev `0x00019749` (`CP0_Config7.WII`, 32 KB 4-way 32-byte I$/D$ caches), full 27 MHz XTAL + PLL0/PLL1/PLL2/premux/sysmux clock tree (`CPU clock 661500000 Hz`, zero `WARN_ON` traces), unwritable 64 MB DSP DRAM sink (`0x00000000–0x03FFFFFF`), persistent 8 KB On-Chip LRAM (`0x00060000–0x00061FFF`), 27 MHz Hardware Watchdog (`0x1FD00`/`0x1FD04`) with warm-reset silicon guards (`CPU_remap[0] == 0x1FC00000` & `LR_CPU_BOOTSEL != 0`), dynamic GBUS crossbar DMA translation, async NB8800 Gigabit Ethernet + VSC8601 RGMII PHY (MDIO 1, including ActiPHY sleep guard), integrated USB 2.0 EHCI (`0x21400`, IRQ 40) + USB 1.1 OHCI (`0x21500`, IRQ 39) + USB PHY (`0x21700`), and dual Synopsys DWC SATA controllers (`0x23000`/`0x23800`).
 
 ### Building QEMU with TangoX Model
 ```bash
+sudo apt-get install -y libslirp-dev ninja-build pkg-config libglib2.0-dev libpixman-1-dev
 git clone -b v8.2.0 https://github.com/qemu/qemu.git
 cp pch-a210-modern-linux/qemu/tangox.c qemu/hw/mips/
-# Register in hw/mips/meson.build: mips_ss.add(when: 'CONFIG_TANGOX', if_true: files('tangox.c'))
+# 1. Register tangox.c in qemu/hw/mips/meson.build:
+#    mips_ss.add(files('bootloader.c', 'mips_int.c', 'tangox.c'))
+# 2. Enable sysbus USB controllers in qemu/configs/devices/mips-softmmu/common.mak:
+#    CONFIG_USB_EHCI_SYSBUS=y
+#    CONFIG_USB_OHCI=y
 cd qemu && mkdir build && cd build
-../configure --target-list=mipsel-softmmu --disable-docs
+../configure --target-list=mipsel-softmmu --enable-slirp --disable-docs --disable-gtk --disable-sdl
 ninja qemu-system-mipsel
 ```
 
@@ -278,16 +285,20 @@ ninja qemu-system-mipsel
   -m 192M \
   -kernel /path/to/vmlinux \
   -nographic \
-  -serial mon:stdio \
-  -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::2323-:23 \
-  -device nb8800,netdev=net0
+  -nic user,model=nb8800,hostfwd=tcp::2222-:22,hostfwd=tcp::2323-:23 \
+  -drive if=none,id=usbstick,format=raw,file=/path/to/usb_drive.img \
+  -device usb-storage,drive=usbstick
 ```
 * **Dropbear SSH**: Available on `localhost:2222` (`ssh -p 2222 root@127.0.0.1`).
 * **Telnet Root Shell**: Available on `localhost:2323` (`telnet 127.0.0.1 2323`).
+* **Virtual USB Drive**: Auto-detected as `/dev/sda` via OHCI/EHCI and auto-mounted on `/share` by `/init`.
 
 ---
 
-## 🛠️ For Developers: Compiling from Source
+## 🛠️ For Developers: Compiling from Source & CI Toolchains
+
+* **Userspace Musl CI (`.github/workflows/build-musl-station.yml`):** Cross-compiles static Dropbear SSH and BusyBox with `mipsel-unknown-linux-muslsf` using `-Os -march=mips32r2 -mtune=74kc -msoft-float -mno-odd-spreg -Wa,-mno-fix-loongson3-llsc -static -no-pie`, disables `CONFIG_MONOTONIC_SYSCALL` in BusyBox (preventing `clock_gettime64` `ENOSYS` errors on Linux 4.9 + musl 1.2+), and verifies the resulting MIPS32r2 soft-float binaries under `qemu-mipsel-static`.
+* **Kernel CI (`linux-tangox/.github/workflows/kernel-ci.yml`):** Uses `ccache` + `-j$(nproc)` and enforces Gate 3 assertions (`0x84000400` entry point, `CONFIG_TANGOX_REMAP=y`, and `tangox_machine_restart` linkage).
 
 ### 1. Build the Linux 4.9 Kernel
 Kernel source is maintained in our fork: **[`sdoolman/linux-tangox`](https://github.com/sdoolman/linux-tangox)**.
