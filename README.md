@@ -148,6 +148,26 @@ If you prefer to inspect every step over Telnet:
 
 ---
 
+### ⚡ Power Management (Standby / Power Off / Wake)
+
+To conserve power when you aren't using the box, use [`scripts/power_control.py`](scripts/power_control.py) (uses the built-in DavidBox `:8008` discrete power keys, and automatically warm-reboots back to Stock OS first if currently running Linux 4.9):
+
+```bash
+# Check current state (Stock OS, Linux 4.9, or Off/Deep Standby)
+python scripts/power_control.py status --ip 192.168.1.4
+
+# Network Standby (White -> Amber/Red LED, HDMI off, HDD spun down; wakeable over LAN)
+python scripts/power_control.py standby --ip 192.168.1.4
+
+# Wake back up over LAN (LED -> White)
+python scripts/power_control.py on --ip 192.168.1.4
+
+# Deep Power-Off (Solid Red LED, ~1W; cuts Ethernet — wake via IR remote or front button)
+python scripts/power_control.py off --ip 192.168.1.4
+```
+
+---
+
 ### 🚨 Out-of-Band (OOB) Rescue via Port 8008 (Dead Telnet / Unmounted `/dev/pts`)
 
 On factory Syabas firmware cold boot, vendor `telnetd` (port 23) frequently hangs:
@@ -231,10 +251,6 @@ pch-a210-modern-linux/
 │   ├── build.yml               # Automated CI linting and toolkit packaging
 │   ├── build-musl-station.yml  # Musl MIPS32r2 cross-compilation & qemu-user-static verification
 │   └── release.yml             # Automated tagged GitHub Release publisher (with SHA256SUMS)
-├── analysis/05_qemu/
-│   └── device_inventory.md     # Detailed hardware register inventory & memory mapping
-├── docs/
-│   └── QEMU_SOLUTION_DESIGNER_HANDOUT.md # Full QEMU architecture & hardware specification
 ├── initramfs/
 │   └── init                    # Two-stage loopback init script with Dropbear, swap & rescue shell
 ├── kjump/
@@ -246,13 +262,17 @@ pch-a210-modern-linux/
 ├── scripts/
 │   ├── make_station_image.py   # Popcorn Hour station ext4 image & swap image generator
 │   ├── quick_boot.py           # 1-Click automated boot orchestrator
+│   ├── power_control.py        # LAN standby / deep power-off / wake controller
 │   ├── gate0_binary_safety.py  # Gate 0: Static disassembly audit
 │   ├── gate1_quiesce_board.py  # Gate 1: Live RAM quiescing & memory audit
 │   ├── gate2_stage_verify.py   # Gate 2: In-RAM staging & canary verification
 │   ├── gate3_reboot_audit.py   # Gate 3: Clean reboot & remap restoration check
 │   ├── trigger_jump.py         # Direct in-RAM jump trigger & acquisition
 │   ├── board_shell.py          # Fast interactive Telnet shell (port 2323)
-│   └── read_flight_recorder.py # Post-mortem on-chip LRAM telemetry reader
+│   ├── launch_telnetd.py       # OOB port 8008 BusyBox telnetd launcher
+│   ├── read_flight_recorder.py # Post-mortem on-chip LRAM telemetry reader
+│   ├── read_lram_http.py       # Read LRAM telemetry over port 8008 HTTP
+│   └── streamline_init.py      # Initramfs /init helper utility
 └── README.md                   # This documentation
 ```
 
