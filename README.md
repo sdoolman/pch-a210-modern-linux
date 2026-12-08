@@ -52,6 +52,7 @@ Instead of just an obsolete video player, you can repurpose the SMP8643 as an al
 
 | Feature | Description | Status |
 | :--- | :--- | :--- |
+| **📱 Web Remote & Zero-USB Boot** | Hosted Web Controller at **[sdoolman.github.io/pch-toolkit](https://sdoolman.github.io/pch-toolkit/)** with live OS indicator, Wake/Standby/Deep Off, and **Zero-USB Pure Browser Relay** (uploads `kjump.ko` + `vmlinux.bin` straight from your browser to A-210 RAM in <1s). | **Supported** 🟢 |
 | **🔑 Modern SSH (Port 22)** | **Dropbear SSH server** baked directly into both `initramfs` and `pch_station.img`. Supports key authentication and root shell access on port 22 immediately upon boot. | **Supported** 🟢 |
 | **🐚 True Userspace & Rescue Shell** | Telnet daemons on ports 23 & 2323, netcat reverse shell, and fail-safe fallback to standalone rescue initramfs if storage is unmounted. | **Supported** 🟢 |
 | **🔄 2-Stage Loopback SwitchRoot** | Early initramfs detects USB block devices, brings up networking, activates swap, loop-mounts `pch_station.img`, and pivots cleanly via `switch_root /mnt/station /init`. | **Supported** 🟢 |
@@ -83,7 +84,18 @@ You do not need to open the case, solder serial headers, or touch NAND flash.
 
 ---
 
-### Option 1: 1-Click Automated Boot (Fastest)
+### Option 0: 1-Click Zero-USB Web Remote (Fastest — No USB Drive Needed!)
+
+Open the hosted Web Remote on any phone or PC browser on your LAN:
+👉 **[https://sdoolman.github.io/pch-toolkit/](https://sdoolman.github.io/pch-toolkit/)**
+
+1. Enter your Popcorn Hour IP (e.g. `192.168.1.4`). The live OS pill automatically detects **Stock OS**, **Linux 4.9**, or **Offline** and enables only relevant controls.
+2. Click **Boot Linux 4.9** — the browser fetches `kjump.ko` + `vmlinux.bin` from GitHub Pages, relays them straight into `/tmp/netboot` RAM via a 2.6 KB receiver (`<1s`), verifies Gate 2 (`Status: LOADED`), and boots Linux 4.9 in ~15 seconds.
+3. Click **Stock OS** anytime to cleanly warm-reboot back to factory Syabas OS via the scoped `:8080/cgi-bin/ctl` endpoint, or use **Wake / Standby / Deep Off** to conserve power.
+
+---
+
+### Option 1: 1-Click Automated CLI Boot (USB Drive)
 
 Clone the repository and run the automated boot orchestrator:
 
