@@ -1,0 +1,51 @@
+name: Build OpenWrt 24.10.1 Diskless Rootfs (mipsel_24kc)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'scripts/build_openwrt_rootfs.sh'
+      - '.github/workflows/build-openwrt-rootfs.yml'
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-openwrt-sqfs:
+    name: Build & Verify OpenWrt SquashFS Rootfs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install squashfs-tools & qemu-user-static
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools qemu-user-static file binutils-mipsel-linux-gnu
+
+      - name: Build OpenWrt 24.10.1 SquashFS
+        env:
+          WORK_DIR: /tmp/openwrt_a210
+        run: |
+          chmod +x scripts/build_openwrt_rootfs.sh
+          bash scripts/build_openwrt_rootfs.sh
+          ls -lh /tmp/openwrt_a210/openwrt-a210.sqfs
+
+      - name: Verify MIPS32r2 Soft-Float ABI & UCI LAN-Client Config
+        run: |
+          file /tmp/openwrt_a210/rootfs/bin/busybox | grep -q "MIPS32 rel2"
+          file /tmp/openwrt_a210/rootfs/bin/busybox | grep -q "ld-musl-mipsel-sf.so.1"
+          grep -q "option ipaddr '192.168.1.4'" /tmp/openwrt_a210/rootfs/etc/config/network
+          grep -q "option ignore '1'" /tmp/openwrt_a210/rootfs/etc/config/dhcp
+          grep -q "option enabled '1'" /tmp/openwrt_a210/rootfs/etc/config/system
+          test -x /tmp/openwrt_a210/rootfs/www/cgi-bin/ctl
+          test -x /tmp/openwrt_a210/rootfs/etc/init.d/pch-ctl
+          test -x /tmp/openwrt_a210/rootfs/etc/init.d/pch-watchdog
+          sha256sum /tmp/openwrt_a210/openwrt-a210.sqfs
+
+      - name: Upload OpenWrt SquashFS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-a210-sqfs
+          path: /tmp/openwrt_a210/openwrt-a210.sqfs
+          retention-days: 30

@@ -96,15 +96,18 @@ copy_done:
 	sync
 2:
 
-	/* Invalidate entire L1 Instruction Cache */
-	mtc0	zero, $28		/* CP0 TagLo = 0 */
-	mtc0	zero, $29		/* CP0 TagHi = 0 */
+	/* Invalidate entire L1 Instruction + Data Cache (no dirty writeback) */
+	mtc0	zero, $28, 0		/* CP0 TagLo = 0 */
+	mtc0	zero, $29, 0		/* CP0 TagHi = 0 */
+	mtc0	zero, $28, 2		/* CP0 dTagLo = 0 */
+	mtc0	zero, $29, 2		/* CP0 dTagHi = 0 */
 	ehb
 
 	li	t0, 0x80000000		/* KSEG0 start */
 	li	t1, 1024		/* 1024 lines of 32 bytes = 32KB */
 flush_icache:
 	cache	0x08, 0(t0)		/* Index_Store_Tag_I */
+	cache	0x09, 0(t0)		/* Index_Store_Tag_D (invalidate without writeback) */
 	addiu	t0, t0, 32
 	addiu	t1, t1, -1
 	bnez	t1, flush_icache

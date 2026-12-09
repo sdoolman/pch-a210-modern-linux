@@ -72,7 +72,8 @@ cat << 'PCH_CTL' > /www/cgi-bin/ctl
 printf "Status: 200 OK\r\n"
 printf "Content-Type: application/json\r\n"
 printf "Access-Control-Allow-Origin: *\r\n"
-printf "Access-Control-Allow-Methods: GET, OPTIONS\r\n"
+printf "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+printf "Access-Control-Allow-Headers: Content-Type\r\n"
 printf "Access-Control-Allow-Private-Network: true\r\n\r\n"
 [ "$REQUEST_METHOD" = "OPTIONS" ] && exit 0
 case "$QUERY_STRING" in
@@ -80,9 +81,27 @@ case "$QUERY_STRING" in
         printf '{"status":"ok","action":"rebooting_stock"}\n'
         (sleep 1; sync; /bin/busybox reboot -f) >/dev/null 2>&1 &
         ;;
+    *action=boot_rootfs*)
+        CLEN="${CONTENT_LENGTH:-0}"
+        if [ "$REQUEST_METHOD" = "POST" ] && [ "$CLEN" -gt 4096 ] 2>/dev/null; then
+            rm -f /tmp/stage2.sqfs.part /tmp/stage2.sqfs
+            head -c "$CLEN" > /tmp/stage2.sqfs.part
+            GOT=$(wc -c < /tmp/stage2.sqfs.part 2>/dev/null || echo 0)
+            MAGIC=$(dd if=/tmp/stage2.sqfs.part bs=4 count=1 2>/dev/null)
+            if [ "$GOT" -eq "$CLEN" ] && [ "$MAGIC" = "hsqs" ]; then
+                mv /tmp/stage2.sqfs.part /tmp/stage2.sqfs
+                printf '{"status":"ok","action":"switching_root","bytes":%s}\n' "$GOT"
+            else
+                rm -f /tmp/stage2.sqfs.part
+                printf '{"status":"error","reason":"invalid_squashfs","got":%s,"want":%s}\n' "$GOT" "$CLEN"
+            fi
+        else
+            printf '{"status":"error","reason":"post_squashfs_required"}\n'
+        fi
+        ;;
     *)
         KVER=$(uname -r 2>/dev/null || echo "4.9.0")
-        printf '{"status":"ok","os":"linux49","kernel":"%s"}\n' "$KVER"
+        printf '{"status":"ok","os":"linux49","kernel":"%s","stage2_ready":true}\n' "$KVER"
         ;;
 esac
 PCH_CTL
@@ -91,7 +110,8 @@ chmod +x /www/cgi-bin/ctl
 telnetd -p 23 -l /bin/sh &
 telnetd -p 2323 -l /bin/sh &
 nc -lk -p 9999 -e /bin/sh &
-httpd -p 8080 -h /www 2>/dev/null || true
+/bin/busybox httpd -f -p 8080 -h /www >/dev/null 2>&1 &
+HTTPD_PID=$!
 
 # 5. Reverse shell to host PC (192.168.1.5)
 (while true; do
@@ -102,7 +122,8 @@ done) &
 # 6. Storage Detection, Swap Activation & Optional System Image Transition
 mkdir -p /share /mnt/station
 USB_MOUNTED=0
-for i in 1 2 3 4 5 6 7 8 9 10; do
+for i in 1 2 3 4 5; do
+    mdev -s 2>/dev/null || true
     for d in /dev/sda* /dev/sdb*; do
         if [ -b "$d" ]; then
             if mount -t vfat "$d" /share 2>/dev/null || mount -t ext3 "$d" /share 2>/dev/null || mount -t ext4 "$d" /share 2>/dev/null || mount "$d" /share 2>/dev/null; then
@@ -145,6 +166,62 @@ if [ "$USB_MOUNTED" -eq 1 ]; then
             fi
         fi
     fi
+fi
+
+# 6b. Reusable Stage-2 SquashFS + OverlayFS switch_root helper (Diskless RAM or USB/SATA Extroot)
+boot_squashfs_rootfs() {
+    SQFS_PATH="$1"
+    [ -f "$SQFS_PATH" ] || return 1
+    echo "[*] Mounting Stage-2 SquashFS ($SQFS_PATH)..."
+    mkdir -p /mnt/lower /mnt/overlay /mnt/newroot
+    [ ! -e /dev/loop0 ] && mknod -m 660 /dev/loop0 b 7 0 2>/dev/null || true
+    [ ! -e /dev/loop1 ] && mknod -m 660 /dev/loop1 b 7 1 2>/dev/null || true
+    if mount -t squashfs -o loop,ro "$SQFS_PATH" /mnt/lower 2>/dev/null; then
+        OVERLAY_MOUNTED=0
+        if [ "$USB_MOUNTED" -eq 1 ] && [ -f /share/openwrt_overlay.img ]; then
+            if mount -t ext4 -o loop /share/openwrt_overlay.img /mnt/overlay 2>/dev/null; then
+                OVERLAY_MOUNTED=1
+                echo "[+] Stage-2 Extroot overlay active (/share/openwrt_overlay.img)"
+            fi
+        fi
+        if [ "$OVERLAY_MOUNTED" -eq 0 ]; then
+            mount -t tmpfs -o size=64M,mode=0755 tmpfs /mnt/overlay 2>/dev/null && OVERLAY_MOUNTED=1
+            echo "[+] Stage-2 Diskless RAM overlay active (tmpfs 64M)"
+        fi
+        if [ "$OVERLAY_MOUNTED" -eq 1 ]; then
+            mkdir -p /mnt/overlay/upper /mnt/overlay/work
+            if mount -t overlay overlay -o lowerdir=/mnt/lower,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work /mnt/newroot 2>/dev/null; then
+                TARGET_INIT=""
+                [ -x /mnt/newroot/sbin/init ] && TARGET_INIT="/sbin/init"
+                [ -z "$TARGET_INIT" ] && [ -x /mnt/newroot/init ] && TARGET_INIT="/init"
+                if [ -n "$TARGET_INIT" ]; then
+                    echo "[+] Handing off PID 1 to $TARGET_INIT via switch_root..."
+                    devmem 0x1FD04 32 0x80000001 2>/dev/null || true
+                    devmem 0x1FD00 32 0 2>/dev/null || true
+                    devmem 0x1FD04 32 0x00000001 2>/dev/null || true
+                    devmem 0x1FD00 32 0x608F3D00 2>/dev/null || true
+                    devmem 0x00061938 32 0xE5E5E5E5 2>/dev/null || true
+                    kill "$HTTPD_PID" 2>/dev/null || true
+                    killall dropbear telnetd httpd nc 2>/dev/null || true
+                    sleep 1
+                    umount /dev/pts 2>/dev/null || true
+                    umount /sys 2>/dev/null || true
+                    umount /proc 2>/dev/null || true
+                    exec switch_root /mnt/newroot "$TARGET_INIT"
+                fi
+                umount /mnt/newroot 2>/dev/null || true
+            fi
+            umount /mnt/overlay 2>/dev/null || true
+        fi
+        umount /mnt/lower 2>/dev/null || true
+    fi
+    echo "[!] Stage-2 SquashFS mount failed, staying in Linux 4.9 recovery shell."
+    return 1
+}
+
+if [ ! -f /share/no_openwrt ]; then
+    [ -f /share/openwrt-a210.sqfs ] && boot_squashfs_rootfs /share/openwrt-a210.sqfs
+    [ -f /openwrt-a210.sqfs ] && boot_squashfs_rootfs /openwrt-a210.sqfs
 fi
 
 # 7. Background network link monitor and gratuitous ARP
@@ -210,5 +287,13 @@ while true; do
     PAD_MODE=$(devmem 0x26400 32 2>/dev/null || echo 0)
     devmem 0x0006192c 32 $PAD_MODE 2>/dev/null || true
 
-    sleep 5
+    # Check for on-demand Stage-2 SquashFS uploaded via :8080/cgi-bin/ctl?action=boot_rootfs
+    for _tick in 1 2 3 4 5; do
+        if [ -f /tmp/stage2.sqfs ]; then
+            sleep 1
+            boot_squashfs_rootfs /tmp/stage2.sqfs
+            rm -f /tmp/stage2.sqfs
+        fi
+        sleep 1
+    done
 done

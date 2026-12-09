@@ -29,11 +29,11 @@ MODULE_DESCRIPTION("In-RAM modern kernel trampoline for SMP8643 (16KB native pag
 #define SUBPAGE_SIZE      4096UL
 #define KSEG0_TO_KSEG1(va) ((unsigned long)(va) + 0x20000000UL)
 #define TARGET_ENTRY      0xA4000400UL
-#define SAFE_KSEG0_MIN    0x84800000UL   /* Above first 8MB of DRAM (0x84000000..0x847FFFFF) */
+#define SAFE_KSEG0_MIN    0x85000000UL   /* Above first 16MB of DRAM (0x84000000..0x84FFFFFF) */
 
 #define MAX_16K_PAGES     1024           /* 1024 * 16KB = 16MB max kernel size */
-#define MAX_SUBPAGES      2048           /* 2048 * 4KB  = 8MB max subpages (t0 + t1) */
-#define MAX_SKIPPED       1024
+#define MAX_SUBPAGES      4096           /* 4096 * 4KB  = 16MB max subpages (t0 + t1) */
+#define MAX_SKIPPED       2048
 
 extern unsigned long em8xxx_remap_registers[9];
 extern void tangox_flush_cache_all(void);
@@ -176,8 +176,8 @@ static int load_kernel_binary(const char *path)
 
 	total_subpages = (kernel_file_size + SUBPAGE_SIZE - 1) / SUBPAGE_SIZE;
 	total_16k_pages = (total_subpages + 3) / 4;
-	count_t0 = (total_subpages > 1024) ? 1024 : total_subpages;
-	count_t1 = (total_subpages > 1024) ? (total_subpages - 1024) : 0;
+	count_t0 = (total_subpages > 2048) ? 2048 : total_subpages;
+	count_t1 = (total_subpages > 2048) ? (total_subpages - 2048) : 0;
 	printk(KERN_INFO "kjump: %zu bytes = %d 16KB pages (%d 4KB subpages: t0=%d, t1=%d)\n",
 	       kernel_file_size, total_16k_pages, total_subpages, count_t0, count_t1);
 
@@ -204,10 +204,10 @@ static int load_kernel_binary(const char *path)
 			int sub_idx = i * 4 + sub;
 			if (sub_idx < total_subpages) {
 				unsigned long sub_k1 = k1_va + (sub * SUBPAGE_SIZE);
-				if (sub_idx < 1024)
+				if (sub_idx < 2048)
 					source_t0[sub_idx] = sub_k1;
 				else
-					source_t1[sub_idx - 1024] = sub_k1;
+					source_t1[sub_idx - 2048] = sub_k1;
 			}
 		}
 
