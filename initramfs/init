@@ -69,6 +69,7 @@ PCH_PROF
 mkdir -p /var/run /var/log /www/cgi-bin
 cat << 'PCH_CTL' > /www/cgi-bin/ctl
 #!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 printf "Status: 200 OK\r\n"
 printf "Content-Type: application/json\r\n"
 printf "Access-Control-Allow-Origin: *\r\n"
@@ -86,8 +87,8 @@ case "$QUERY_STRING" in
         if [ "$REQUEST_METHOD" = "POST" ] && [ "$CLEN" -gt 4096 ] 2>/dev/null; then
             rm -f /tmp/stage2.sqfs.part /tmp/stage2.sqfs
             head -c "$CLEN" > /tmp/stage2.sqfs.part
-            GOT=$(wc -c < /tmp/stage2.sqfs.part 2>/dev/null || echo 0)
-            MAGIC=$(dd if=/tmp/stage2.sqfs.part bs=4 count=1 2>/dev/null)
+            GOT=$(wc -c < /tmp/stage2.sqfs.part 2>/dev/null | tr -d ' ' || echo 0)
+            MAGIC=$(head -c 4 /tmp/stage2.sqfs.part 2>/dev/null)
             if [ "$GOT" -eq "$CLEN" ] && [ "$MAGIC" = "hsqs" ]; then
                 mv /tmp/stage2.sqfs.part /tmp/stage2.sqfs
                 printf '{"status":"ok","action":"switching_root","bytes":%s}\n' "$GOT"
